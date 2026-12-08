@@ -31,6 +31,14 @@ jobs:
           echo "OO_PS4_TOOLCHAIN=$TC" >> "$GITHUB_ENV"
           chmod +x "$TC"/bin/linux/* || true
           ls "$TC" "$TC/lib" | head -80
+      - name: Get system modules (libc.prx, libSceFios2.prx, right.sprx)
+        run: |
+          git clone --depth 1 https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain "$HOME/oo-src"
+          mkdir -p sce_module sce_sys/about
+          cp "$HOME/oo-src/samples/piglet/sce_module/libc.prx" "$HOME/oo-src/samples/piglet/sce_module/libSceFios2.prx" sce_module/
+          cp "$HOME/oo-src/samples/piglet/sce_sys/about/right.sprx" sce_sys/about/
+          grep -q "sce_module/libc.prx" Makefile || sed -i 's#^pkg.gp4: eboot.bin#pkg.gp4: sce_sys/about/right.sprx sce_module/libc.prx sce_module/libSceFios2.prx eboot.bin#' Makefile
+          grep -n "^pkg.gp4" Makefile
       - name: Build
         env:
           DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1"
