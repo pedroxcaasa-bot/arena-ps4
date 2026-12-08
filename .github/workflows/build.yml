@@ -1,0 +1,44 @@
+name: Build PS4 PKG
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and lld
+        run: sudo apt-get update && sudo apt-get install -y clang lld
+      - name: Download OpenOrbis toolchain
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -x
+          mkdir -p "$HOME/oo-dl" "$HOME/oo"
+          TAGS=$(gh release list -R OpenOrbis/OpenOrbis-PS4-Toolchain -L 15 --json tagName -q '.[].tagName')
+          for t in $TAGS; do
+            rm -rf "$HOME/oo-dl"/*
+            gh release download "$t" -R OpenOrbis/OpenOrbis-PS4-Toolchain --dir "$HOME/oo-dl" || continue
+            ls -la "$HOME/oo-dl"
+            for f in "$HOME/oo-dl"/*.tar.gz; do [ -f "$f" ] && tar xzf "$f" -C "$HOME/oo"; done
+            for f in "$HOME/oo-dl"/*.zip; do [ -f "$f" ] && unzip -q -o "$f" -d "$HOME/oo"; done
+            L=$(find "$HOME/oo" -name link.x | head -1)
+            if [ -n "$L" ]; then echo "Toolchain from release $t"; break; fi
+          done
+          L=$(find "$HOME/oo" -name link.x | head -1)
+          [ -n "$L" ] || { echo "ERRO: toolchain nao encontrada"; exit 1; }
+          TC=$(dirname "$L")
+          echo "OO_PS4_TOOLCHAIN=$TC" >> "$GITHUB_ENV"
+          chmod +x "$TC"/bin/linux/* || true
+          ls "$TC" "$TC/lib" | head -80
+      - name: Build
+        env:
+          DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1"
+        run: make
+      - name: Upload PKG
+        uses: actions/upload-artifact@v4
+        with:
+          name: Arena-do-Galinheiro-PS4
+          path: |
+            *.pkg
+            eboot.bin
