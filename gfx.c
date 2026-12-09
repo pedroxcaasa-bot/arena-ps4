@@ -57,11 +57,18 @@ void gx_ellipse(float cx,float cy,float rx,float ry,float angdeg,uint32_t fill,f
   Box bx=box_of(X-e,Y-e,X+e,Y+e,2);
   float a=angdeg*3.14159265f/180.f,ca=cosf(a),sa=sinf(a),s=M.s,olw=ol*s,mn=rx<ry?rx:ry;
   float irx2=1.f/(rx*rx),iry2=1.f/(ry*ry);
+  int fast=(angdeg==0.f&&M.b==0.f&&M.c==0.f&&M.a==M.d&&M.ib==0.f&&M.ic==0.f);
   for(int y=bx.y0;y<bx.y1;y++){
     float py=y+.5f-M.ty;
     float lx=M.ia*(bx.x0+.5f-M.tx)+M.ic*py,ly=M.ib*(bx.x0+.5f-M.tx)+M.id*py;
     uint32_t *row=BUF+y*RW;
+    int xi0=bx.x1,xi1=bx.x1;   /* solid interior span (fast path, axis-aligned only) */
+    if(fast){
+      float ky=(ly-cy)/ry;float f=1.f-(olw*.5f+2.5f)/(mn*s);
+      if(f>0&&fabsf(ky)<f){float hw=rx*sqrtf(f*f-ky*ky)*s;float cxs=M.a*cx+M.tx;xi0=(int)ceilf(cxs-hw);xi1=(int)floorf(cxs+hw);if(xi0<bx.x0)xi0=bx.x0;if(xi1>bx.x1)xi1=bx.x1;if(xi1<=xi0)xi0=xi1=bx.x1;}
+    }
     for(int x=bx.x0;x<bx.x1;x++,lx+=M.ia,ly+=M.ib){
+      if(x>=xi0&&x<xi1){for(;x<xi1;x++){blend(&row[x],fill,1.f);lx+=M.ia;ly+=M.ib;}x--;lx-=M.ia;ly-=M.ib;continue;}
       float dx=lx-cx,dy=ly-cy,qx=dx*ca+dy*sa,qy=-dx*sa+dy*ca;
       float ux=qx/rx,uy=qy/ry,k=sqrtf(ux*ux+uy*uy),d;
       if(k<1e-3f)d=-mn;else{float gx=qx*irx2,gy=qy*iry2,gl=sqrtf(gx*gx+gy*gy)/k;d=(k-1.f)/(gl>1e-6f?gl:1e-6f);}

@@ -60,47 +60,65 @@ static void upscale(const uint32_t *src,uint32_t *dst){
   }
 }
 
+static Input read_pad(int pad){
+  Input in;memset(&in,0,sizeof in);
+  if(pad<0)return in;
+  OrbisPadData d;memset(&d,0,sizeof d);
+  if(scePadReadState(pad,&d)==0&&d.connected){
+    uint32_t b=d.buttons;unsigned o=0;
+    if(b&ORBIS_PAD_BUTTON_UP)o|=B_UP;
+    if(b&ORBIS_PAD_BUTTON_DOWN)o|=B_DOWN;
+    if(b&ORBIS_PAD_BUTTON_LEFT)o|=B_LEFT;
+    if(b&ORBIS_PAD_BUTTON_RIGHT)o|=B_RIGHT;
+    if(b&ORBIS_PAD_BUTTON_CROSS)o|=B_CROSS;
+    if(b&ORBIS_PAD_BUTTON_CIRCLE)o|=B_CIRCLE;
+    if(b&ORBIS_PAD_BUTTON_SQUARE)o|=B_SQUARE;
+    if(b&ORBIS_PAD_BUTTON_TRIANGLE)o|=B_TRIANGLE;
+    if(b&ORBIS_PAD_BUTTON_L1)o|=B_L1;
+    if(b&ORBIS_PAD_BUTTON_R1)o|=B_R1;
+    if(b&ORBIS_PAD_BUTTON_L2)o|=B_L2;
+    if(b&ORBIS_PAD_BUTTON_R2)o|=B_R2;
+    if(b&ORBIS_PAD_BUTTON_OPTIONS)o|=B_OPTIONS;
+    in.buttons=o;in.connected=1;
+    float lx=((float)d.leftStick.x-128.f)/127.f,ly=((float)d.leftStick.y-128.f)/127.f;
+    in.lx=(lx>-.2f&&lx<.2f)?0.f:lx;in.ly=(ly>-.2f&&ly<.2f)?0.f:ly;
+  }
+  return in;
+}
+
 int main(void){
   gx_init(1280,720);
   game_init();
   bool vok=init_video();
 
-  int pad=-1;
   scePadInit();
   OrbisUserServiceInitializeParams up;up.priority=ORBIS_KERNEL_PRIO_FIFO_LOWEST;
   sceUserServiceInitialize(&up);
-  int32_t uid=0;
-  if(sceUserServiceGetInitialUser(&uid)==0)pad=scePadOpen(uid,0,0,NULL);
+  int32_t uid=0;int pad1=-1,pad2=-1;
+  if(sceUserServiceGetInitialUser(&uid)==0){
+    pad1=scePadOpen(uid,0,0,NULL);
+    int h=scePadOpen(uid,0,1,NULL);          /* 2nd controller of the same user, if the system offers it */
+    if(h>=0&&h!=pad1)pad2=h;
+  }
+  if(pad2<0){                                 /* 2nd controller logged in as another user */
+    OrbisUserServiceLoginUserIdList list;memset(&list,0xff,sizeof list);
+    if(sceUserServiceGetLoginUserIdList(&list)==0){
+      for(int i=0;i<ORBIS_USER_SERVICE_MAX_LOGIN_USERS&&pad2<0;i++){
+        int32_t u=list.userId[i];
+        if(u<0||u==uid)continue;
+        int h=scePadOpen(u,0,0,NULL);
+        if(h>=0&&h!=pad1)pad2=h;
+      }
+    }
+  }
 
   int idx=0;int64_t frameId=0,pending=-1;
   uint64_t last=sceKernelGetProcessTime();
   for(;;){
     uint64_t now=sceKernelGetProcessTime();
     float dt=(float)(now-last)*1e-6f;last=now;
-    Input in;memset(&in,0,sizeof in);
-    if(pad>=0){
-      OrbisPadData d;memset(&d,0,sizeof d);
-      if(scePadReadState(pad,&d)==0&&d.connected){
-        uint32_t b=d.buttons;unsigned o=0;
-        if(b&ORBIS_PAD_BUTTON_UP)o|=B_UP;
-        if(b&ORBIS_PAD_BUTTON_DOWN)o|=B_DOWN;
-        if(b&ORBIS_PAD_BUTTON_LEFT)o|=B_LEFT;
-        if(b&ORBIS_PAD_BUTTON_RIGHT)o|=B_RIGHT;
-        if(b&ORBIS_PAD_BUTTON_CROSS)o|=B_CROSS;
-        if(b&ORBIS_PAD_BUTTON_CIRCLE)o|=B_CIRCLE;
-        if(b&ORBIS_PAD_BUTTON_SQUARE)o|=B_SQUARE;
-        if(b&ORBIS_PAD_BUTTON_TRIANGLE)o|=B_TRIANGLE;
-        if(b&ORBIS_PAD_BUTTON_L1)o|=B_L1;
-        if(b&ORBIS_PAD_BUTTON_R1)o|=B_R1;
-        if(b&ORBIS_PAD_BUTTON_L2)o|=B_L2;
-        if(b&ORBIS_PAD_BUTTON_R2)o|=B_R2;
-        if(b&ORBIS_PAD_BUTTON_OPTIONS)o|=B_OPTIONS;
-        in.buttons=o;
-        float lx=((float)d.leftStick.x-128.f)/127.f,ly=((float)d.leftStick.y-128.f)/127.f;
-        in.lx=(lx>-.2f&&lx<.2f)?0.f:lx;in.ly=(ly>-.2f&&ly<.2f)?0.f:ly;
-      }
-    }
-    game_frame(&in,dt);
+    Input in1=read_pad(pad1),in2=read_pad(pad2);
+    game_frame(&in1,&in2,dt);
     if(vok){
       if(pending>=0)wait_flip(pending);   /* previous flip done: the other buffer is free */
       upscale(gx_buf(),fb[idx]);
