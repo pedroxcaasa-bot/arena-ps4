@@ -5,9 +5,11 @@
 #include <orbis/VideoOut.h>
 #include <orbis/Pad.h>
 #include <orbis/UserService.h>
+#include <orbis/AudioOut.h>
 
 extern "C" {
 #include "game.h"
+#include "music.h"
 }
 
 #define OUTW 1920
@@ -45,7 +47,7 @@ static void wait_flip(int64_t id){
 }
 static inline uint32_t avg(uint32_t a,uint32_t b){return(((a^b)&0xfefefefeu)>>1)+(a&b);}
 /* 1280x720 -> 1920x1080: every 2x2 source block becomes 3x3 output pixels (corners copied, edges/center averaged) */
-static void upscale(const uint32_t *src,uint32_t *dst){
+static void upscale15(const uint32_t *src,uint32_t *dst){
   for(int sy=0;sy<720;sy+=2){
     const uint32_t *s0=src+sy*1280,*s1=s0+1280;
     uint32_t *d0=dst+(sy/2*3)*OUTW,*d1=d0+OUTW,*d2=d1+OUTW;
@@ -59,7 +61,56 @@ static void upscale(const uint32_t *src,uint32_t *dst){
     }
   }
 }
+/* 960x540 -> 1920x1080 (used when the game lowers its internal resolution to keep 60 fps) */
+static void upscale2(const uint32_t *src,uint32_t *dst){
+  for(int sy=0;sy<540;sy++){
+    const uint32_t *s0=src+sy*960,*s1=(sy<539)?s0+960:s0;
+    uint32_t *d0=dst+(sy*2)*OUTW,*d1=d0+OUTW;
+    for(int sx=0;sx<960;sx++){
+      int n=sx<959?sx+1:sx;
+      uint32_t a=s0[sx],b=s0[n],c=s1[sx],d=s1[n];
+      uint32_t ab=avg(a,b),cd=avg(c,d);
+      d0[sx*2]=a|0x80000000u;d0[sx*2+1]=ab|0x80000000u;
+      d1[sx*2]=avg(a,c)|0x80000000u;d1[sx*2+1]=avg(ab,cd)|0x80000000u;
+    }
+  }
+}
+static void upscale(const uint32_t *src,int w,uint32_t *dst){if(w==960)upscale2(src,dst);else upscale15(src,dst);}
 
+/* Presenting runs on its own thread: the game renders frame N+1 while this thread upscales and flips frame N. */
+static uint32_t snap[2][1280*720];
+static volatile int snapReady[2],snapW[2];
+static bool g_vok=false;
+static void *present_thread(void *arg){
+  (void)arg;int k=0,idx=0;int64_t frameId=0,pending=-1;
+  for(;;){
+    while(!snapReady[k])sceKernelUsleep(200);
+    __sync_synchronize();
+    if(g_vok){
+      if(pending>=0)wait_flip(pending);   /* previous flip done: the other buffer is free */
+      upscale(snap[k],snapW[k],fb[idx]);
+      sceVideoOutSubmitFlip(video,idx,ORBIS_VIDEO_OUT_FLIP_VSYNC,frameId);
+      pending=frameId++;idx=(idx+1)%NBUF;
+    }else sceKernelUsleep(16000);
+    __sync_synchronize();
+    snapReady[k]=0;k^=1;
+  }
+  return NULL;
+}
+
+static int32_t g_audio_user=0;
+static void *audio_thread(void *arg){
+  (void)arg;
+  if(sceAudioOutInit()<0&&0)return NULL;
+  int h=sceAudioOutOpen(g_audio_user,ORBIS_AUDIO_OUT_PORT_TYPE_MAIN,0,256,48000,ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
+  if(h<0)return NULL;
+  static int16_t buf[256*2];
+  for(;;){
+    music_render(buf,256,game_music_track());
+    sceAudioOutOutput(h,buf);        /* blocks until the grain has been consumed */
+  }
+  return NULL;
+}
 static Input read_pad(int pad){
   Input in;memset(&in,0,sizeof in);
   if(pad<0)return in;
@@ -112,19 +163,24 @@ int main(void){
     }
   }
 
-  int idx=0;int64_t frameId=0,pending=-1;
+  g_audio_user=uid;
+  { OrbisPthread th; scePthreadCreate(&th,NULL,audio_thread,NULL,"music"); }
+
+  g_vok=vok;
+  { OrbisPthread th2; scePthreadCreate(&th2,NULL,present_thread,NULL,"present"); }
+  int cur=0;
   uint64_t last=sceKernelGetProcessTime();
   for(;;){
     uint64_t now=sceKernelGetProcessTime();
     float dt=(float)(now-last)*1e-6f;last=now;
     Input in1=read_pad(pad1),in2=read_pad(pad2);
     game_frame(&in1,&in2,dt);
-    if(vok){
-      if(pending>=0)wait_flip(pending);   /* previous flip done: the other buffer is free */
-      upscale(gx_buf(),fb[idx]);
-      sceVideoOutSubmitFlip(video,idx,ORBIS_VIDEO_OUT_FLIP_VSYNC,frameId);
-      pending=frameId++;idx=(idx+1)%NBUF;
-    }else sceKernelUsleep(16000);
+    while(snapReady[cur])sceKernelUsleep(200);       /* both snapshots busy: wait for the presenter (this paces us to vsync) */
+    int w=gx_w(),h=gx_h();
+    memcpy(snap[cur],gx_buf(),(size_t)w*h*4);
+    snapW[cur]=w;
+    __sync_synchronize();
+    snapReady[cur]=1;cur^=1;
   }
   return 0;
 }

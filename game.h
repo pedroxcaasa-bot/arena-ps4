@@ -26,3 +26,6 @@ int  game_debug_stage(void);
 void game_set_render(int on);
 void game_debug_weaken(void);
 void game_debug_cmd(int cmd,int a);
+int game_music_track(void);  /* -1 silence, 0 menu/world, 1 fight */
+float game_debug_x(int slot);float game_debug_hp(int slot);
+int game_debug_st(int slot);

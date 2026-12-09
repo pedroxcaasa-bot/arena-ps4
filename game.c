@@ -58,12 +58,12 @@ static const char *RAR[3]={"COMUM","RARO","ÉPICO"};
 static const uint32_t RARCOL[3]={0xcdb3c1,0x8fd3ff,0xffc94a};
 
 /* ------------------------------------------------------------ fighters */
-enum{S_IDLE,S_WALK,S_BLOCK,S_PECK,S_DASH,S_KICK,S_LAND,S_HIT,S_KO,S_WIN,S_LOSE};
+enum{S_IDLE,S_WALK,S_BLOCK,S_PECK,S_DASH,S_KICK,S_LAND,S_HIT,S_KO,S_WIN,S_LOSE,S_ROLL};
 typedef struct{
   const Breed *br;int slot,human;int perks[NPERKS];float m[K_N];
   float vs,hw,maxhp,pow,spd,hpStart;
   float x,y,vx,vy;int face;float hp,hpShown;int st;float t,cd,inv,bufA,bufB,stun,landT,aiT,agB;
-  int hitDone,bounced,revived,winc;int il,ir,iu,id;
+  int hitDone,bounced,revived,winc,wallB,combo;int il,ir,iu,id;float guard,fat,blockT,comboT,rollCd,bufC;
 }F;
 static void calc_mods(F *f){
   for(int i=0;i<K_N;i++)f->m[i]=0;
@@ -73,6 +73,7 @@ static void calc_mods(F *f){
 static void f_reset(F *f,float x,int face){
   f->x=x;f->y=0;f->vx=0;f->vy=0;f->face=face;f->hp=f->hpStart;f->hpShown=f->hpStart;f->st=S_IDLE;f->t=0;f->cd=0;f->inv=0;
   f->hitDone=0;f->bufA=0;f->bufB=0;f->stun=0;f->landT=0;f->aiT=.6f;f->bounced=0;f->revived=0;f->il=f->ir=f->iu=f->id=0;
+  f->guard=100;f->fat=0;f->blockT=0;f->comboT=0;f->combo=0;f->rollCd=0;f->bufC=0;f->wallB=0;
 }
 static void f_init(F *f,const Breed *br,int slot,int human,const int *perks,float hpMul,float powMul,float spdMul,float vs,float hpStart){
   memset(f,0,sizeof *f);f->br=br;f->slot=slot;f->human=human;
@@ -82,7 +83,7 @@ static void f_init(F *f,const Breed *br,int slot,int human,const int *perks,floa
   f->hpStart=hpStart>0?(hpStart>f->maxhp?f->maxhp:(hpStart<1?1:hpStart)):f->maxhp;
   f_reset(f,slot?950:330,slot?-1:1);
 }
-static void f_set(F *f,int st){f->st=st;f->t=0;f->hitDone=0;f->winc=0;}
+static void f_set(F *f,int st){f->st=st;f->t=0;f->hitDone=0;f->winc=0;f->wallB=0;}
 
 /* ------------------------------------------------------------ game state */
 typedef struct{float x,y,vx,vy,a,sp,t;uint32_t col;int on;}Feather;
@@ -104,7 +105,7 @@ static struct{
   char name1[16];char name2[16];
 }G;
 static int screen=SC_MENU,autoplay=0,best_stage=0,norender=0;
-static unsigned prevb=0,prevb2=0;static int pad2=0;
+static unsigned prevb=0,prevb2=0;static int pad2=0;static int music_on=1;
 static struct{int row,mode,diff,p1,p2;float t;}menu={0,M_CPU,1,0,1,0};
 static void new_round(void);
 static void world_load(FILE *fp);
@@ -153,13 +154,25 @@ static void hit_check(F *A,F *D){
   int blocking=D->st==S_BLOCK&&D->y<=.01f&&D->vy<=0;
   if(D->m[K_DODGE]>0&&frand()<D->m[K_DODGE]&&!blocking){D->inv=.3f;pop(px,py-30,"ESQUIVOU!",36,0xbfe6ff);return;}
   if(blocking){
-    D->hp-=dmg*fmaxf(.02f,.12f-.03f*D->m[K_BLOCK]);
+    if(D->blockT<.2f){   /* defesa perfeita: o atacante fica tonto */
+      f_set(A,S_HIT);A->stun=.65f;A->vx=-A->face*280.f;A->inv=.2f;D->inv=.35f;D->guard=fminf(100,D->guard+25);
+      pop(px,py-40,"PERFEITO!",44,0xffe45a);G.freeze=.09f;G.shake=fmaxf(G.shake,8);
+      for(int i=0;i<10;i++)add_feather(px,py,rnd(-300,300),rnd(-300,0),0xfff2a0);
+      return;
+    }
+    D->hp-=dmg*fmaxf(.02f,.12f-.03f*D->m[K_BLOCK]);D->guard-=dmg*1.9f;
     if(D->m[K_THORNS]>0){A->hp=fmaxf(1,A->hp-D->m[K_THORNS]);pop(A->x,GY-200,"AI!",34,0xffb0a0);}
     D->vx=A->face*240.f;D->inv=.15f;A->vx=-A->face*(kind==S_DASH?300.f:100.f);if(kind==S_DASH)f_set(A,S_LAND);
     pop(px,py-30,"BLOQUEOU!",34,0xbfe6ff);G.freeze=.03f;G.shake=fmaxf(G.shake,3);
+    if(D->guard<=0){D->guard=0;f_set(D,S_HIT);D->stun=.9f;D->vx=A->face*320.f;D->inv=1.1f;pop(D->x,GY-250,"GUARDA QUEBRADA!",36,0xff9a8a);G.shake=fmaxf(G.shake,9);}
     if(D->hp<=0)lethal(D,A);
     return;
   }
+  if(D->comboT>0)D->combo++;else D->combo=1;
+  D->comboT=1.4f;
+  dmg*=powf(.8f,(float)(D->combo-1));
+  int cornered=(A->face<0&&D->x<XMIN+130)||(A->face>0&&D->x>XMAX-130);
+  int escape=D->combo>=3||(cornered&&D->combo>=2);
   D->hp-=dmg;
   if(A->m[K_STEAL]>0)A->hp=fminf(A->maxhp,A->hp+dmg*A->m[K_STEAL]);
   if(crit)pop(px,py-70,"CRÍTICO!",44,0xffe45a);
@@ -167,6 +180,10 @@ static void hit_check(F *A,F *D){
   float stun=(kind==S_PECK?.26f:kind==S_DASH?.5f:.42f)*(1+D->m[K_STUN]*0+A->m[K_STUN]);
   f_set(D,S_HIT);D->stun=stun;D->vx=A->face*(kind==S_PECK?240.f:kind==S_DASH?620.f:420.f);D->inv=stun+.22f;
   if(kind!=S_PECK){D->vy=fmaxf(D->vy,kind==S_DASH?420.f:300.f);D->y=fmaxf(D->y,.5f);}
+  if(escape){   /* quebra de combo: o golpeado voa por cima do atacante, saindo do canto */
+    D->combo=0;D->comboT=0;D->stun=.5f;D->vx=-A->face*520.f;D->vy=900;D->y=.5f;D->inv=1.0f;
+    pop(D->x,GY-260,"ESCAPOU!",40,0xbfe6ff);A->vx=-A->face*160.f;
+  }else if(cornered)A->vx=-A->face*340.f;   /* quem encosta o outro na parede é empurrado para trás */
   A->vx*=.3f;G.freeze=kind==S_PECK?.045f:.075f;G.shake=fmaxf(G.shake,kind==S_PECK?4:kind==S_DASH?10:7);G.cheer=1;
   static const char *wp[3]={"TOC!","PIC!","BICO!"},*wd[3]={"POW!","BAM!","WHACK!"},*wk[2]={"ZAS!","VOADORA!"};
   add_burst(px,py,kind==S_PECK?wp[irand(3)]:kind==S_DASH?wd[irand(3)]:wk[irand(2)],kind!=S_PECK);
@@ -192,6 +209,9 @@ static void lethal(F *D,F *A){
 
 static void f_update(F *f,float dt,F *o,int act){
   f->cd=fmaxf(0,f->cd-dt);f->inv=fmaxf(0,f->inv-dt);f->bufA=fmaxf(0,f->bufA-dt);f->bufB=fmaxf(0,f->bufB-dt);
+  f->bufC=fmaxf(0,f->bufC-dt);f->rollCd=fmaxf(0,f->rollCd-dt);
+  if(f->comboT>0&&(f->comboT-=dt)<=0)f->combo=0;
+  {float pf=f->fat;f->fat=fmaxf(0,f->fat-1.5f*dt);if(f->st!=S_BLOCK)f->guard=fminf(100,f->guard+20*dt);(void)pf;}
   if(f->hpShown>f->hp)f->hpShown=fmaxf(f->hp,f->hpShown-45*dt);
   f->t+=dt;
   if(act&&f->m[K_REGEN]>0&&f->st!=S_KO)f->hp=fminf(f->maxhp,f->hp+f->maxhp*f->m[K_REGEN]*dt);
@@ -201,10 +221,15 @@ static void f_update(F *f,float dt,F *o,int act){
     case S_IDLE:case S_WALK:case S_BLOCK:
       if(gnd){
         float s=o->x>f->x?1.f:(o->x<f->x?-1.f:(float)f->face);f->face=(int)s;
-        if(act&&id){f->st=S_BLOCK;f->vx=0;}else{f->st=dir?S_WALK:S_IDLE;f->vx=dir*BASE*f->spd;}
-        if(act&&iu){f->vy=JUMPV*(1+f->m[K_SPD]*.4f);f->y=.5f;f->st=S_IDLE;}
-        else if(act&&f->bufA>0){f->bufA=0;f_set(f,S_PECK);f->vx=0;}
-        else if(act&&f->bufB>0&&f->cd<=0){f->bufB=0;f_set(f,S_DASH);f->cd=.95f*fmaxf(.2f,1-f->m[K_CD]);f->vx=0;}
+        if(act&&id&&f->guard>0){if(f->st!=S_BLOCK)f->blockT=0;f->st=S_BLOCK;f->vx=0;f->blockT+=dt;f->guard-=7*dt;}
+        else{f->st=dir?S_WALK:S_IDLE;f->vx=dir*BASE*f->spd;}
+        if(act&&f->bufC>0&&f->rollCd<=0){
+          int rd=dir?dir:-f->face;f->bufC=0;f_set(f,S_ROLL);f->rollCd=.85f;f->vx=rd*700.f;f->inv=fmaxf(f->inv,.26f);
+          for(int i=0;i<5;i++)add_feather(f->x,GY-20,rnd(-80,80)-rd*160,rnd(-120,-10),0xd8c8a8);
+        }
+        else if(act&&iu){f->vy=JUMPV*(1+f->m[K_SPD]*.4f);f->y=.5f;f->st=S_IDLE;}
+        else if(act&&f->bufA>0){f->bufA=0;f_set(f,S_PECK);f->vx=0;f->fat+=1.f;if(f->fat>3.2f){f->t=-fminf(.2f,.06f*(f->fat-3.2f));if(f->fat<4.2f)pop(f->x,GY-270,"CANSOU!",28,0xffb0a0);}}
+        else if(act&&f->bufB>0&&f->cd<=0){f->bufB=0;f->fat+=1.5f;f_set(f,S_DASH);f->cd=.95f*fmaxf(.2f,1-f->m[K_CD]);f->vx=0;}
       }else{
         if(f->st==S_BLOCK)f->st=S_IDLE;
         f->vx+=(dir*BASE*f->spd*.85f-f->vx)*fminf(1,dt*3.5f);
@@ -213,7 +238,8 @@ static void f_update(F *f,float dt,F *o,int act){
     case S_PECK:{
       f->vx=(f->t>.07f&&f->t<.16f)?f->face*90.f:0;
       if(f->t>.07f&&f->t<.17f)hit_check(f,o);
-      if(f->t>.32f)f_set(f,S_IDLE);break;}
+      if(f->t>.32f+(f->hitDone?0.f:.14f))f_set(f,S_IDLE);break;}
+    case S_ROLL:f->vx*=powf(.012f,dt);if(f->t>.36f)f_set(f,S_IDLE);break;
     case S_DASH:
       if(f->t<.12f)f->vx=0;
       else if(f->t<.38f){f->vx=f->face*(760+80*fminf(1.6f,f->spd));hit_check(f,o);}
@@ -224,6 +250,10 @@ static void f_update(F *f,float dt,F *o,int act){
     case S_HIT:f->vx*=powf(.02f,dt);if(f->t>f->stun&&gnd)f_set(f,S_IDLE);break;
     case S_KO:if(gnd){f->vx*=powf(.003f,dt);f->landT+=dt;}break;
     default:if(gnd)f->vx*=powf(.003f,dt);
+  }
+  if(f->st==S_HIT&&!f->wallB&&fabsf(f->vx)>320&&((f->x+f->vx*dt<XMIN&&f->vx<0)||(f->x+f->vx*dt>XMAX&&f->vx>0))){
+    f->wallB=1;f->vx=-f->vx*.6f;f->vy=fmaxf(f->vy,420);f->y=fmaxf(f->y,.5f);f->stun+=.12f;G.shake=fmaxf(G.shake,9);
+    pop(f->x,GY-230,"BATEU!",34,0xffd9a0);for(int i=0;i<8;i++)add_feather(f->x,GY-100,rnd(-200,200),rnd(-300,0),f->br->col);
   }
   f->x=clampf(f->x+f->vx*dt,XMIN,XMAX);
   if(f->y>0||f->vy>0){
@@ -247,8 +277,15 @@ static void ai(F *f,F *o,float dt){
   #define TOWARD (right?(f->ir=1):(f->il=1))
   #define AWAY (right?(f->il=1):(f->ir=1))
   if(!gnd){TOWARD;if(d<300&&frand()<.55f)f->bufA=.2f;return;}
-  if(oAtk&&d<330&&frand()<df){f->id=1;f->aiT=rnd(.25f,.4f);return;}
+  int cornered=f->x<XMIN+140||f->x>XMAX-140;
+  if(oAtk&&d<330&&frand()<df){
+    float r=frand();
+    if(f->rollCd<=0&&(cornered?r<.55f:r<.3f)){f->bufC=.2f;if(cornered)TOWARD;else AWAY;f->aiT=rnd(.25f,.4f);}   /* esquiva (pelo lado de dentro se estiver no canto) */
+    else{f->id=1;f->aiT=rnd(.25f,.4f);}
+    return;}
+  if(f->fat>3.f&&frand()<.7f){if(cornered){f->iu=1;TOWARD;}else AWAY;f->aiT=rnd(.3f,.5f);return;}   /* cansado: recua em vez de spammar */
   if(o->st==S_HIT&&d<reach+60){f->bufA=.2f;return;}
+  if(cornered&&d<reach+30&&frand()<.35f){f->iu=1;TOWARD;f->aiT=.3f;return;}   /* pula por cima para sair do canto */
   if(d>reach){
     TOWARD;
     if(d<420&&d>230&&f->cd<=0&&frand()<ag*.7f)f->bufB=.2f;
@@ -262,7 +299,7 @@ static void ai(F *f,F *o,float dt){
   }
 }
 static void separate(F *a,F *b){
-  if(a->st==S_KO||b->st==S_KO||fabsf(a->y-b->y)>110)return;
+  if(a->st==S_KO||b->st==S_KO||a->st==S_ROLL||b->st==S_ROLL||fabsf(a->y-b->y)>110)return;
   float mn=(a->hw+b->hw)*.62f,d=b->x-a->x,ad=fabsf(d);
   if(ad<mn){float push=(mn-ad)/2,s=d>=0?1.f:-1.f;a->x=clampf(a->x-s*push,XMIN,XMAX);b->x=clampf(b->x+s*push,XMIN,XMAX);}
 }
@@ -351,9 +388,10 @@ static void update_fx(float dt){
 static void apply_input(F *f,const Input *in,unsigned pr){
   f->il=(in->buttons&B_LEFT)||in->lx<-.4f;f->ir=(in->buttons&B_RIGHT)||in->lx>.4f;
   f->iu=(in->buttons&(B_UP|B_CROSS))||in->ly<-.6f;
-  f->id=(in->buttons&(B_DOWN|B_L1|B_L2))||in->ly>.6f;
+  f->id=(in->buttons&(B_DOWN|B_L2))||in->ly>.6f;
   if(pr&(B_SQUARE|B_TRIANGLE))f->bufA=.18f;
   if(pr&(B_CIRCLE|B_R1|B_R2))f->bufB=.18f;
+  if(pr&B_L1)f->bufC=.18f;
 }
 static void game_step(const Input *in1,const Input *in2,unsigned pr1,unsigned pr2,float dt){
   unsigned prc=pr1|pr2;
@@ -441,6 +479,7 @@ static void pose_of(const F *f,Pose *p,float *rot,float *sy,float *hop){
       else{float u=c01((t-.38f)/.3f);p->peck=lerpf(1,0,u);*rot=lerpf(16,0,u);}
       break;
     case S_KICK:p->peck=1;p->flap=1;*rot=30;p->tuck=1;p->mouth=1;break;
+    case S_ROLL:p->tuck=1;p->flap=.8f;p->eye=EYE_NORMAL;*rot=-(f->vx>0?1.f:-1.f)*(f->face>0?1.f:-1.f)*360*c01(t/.34f);*sy=.82f;break;
     case S_LAND:p->peck=.3f;*rot=lerpf(12,0,c01(t/.22f));*sy=.9f;break;
     case S_HIT:p->peck=-.3f;p->flap=.9f+.3f*sinf(G.time*30);*rot=-24*(1-c01(t/f->stun));p->eye=EYE_DIZZY;p->mouth=1;p->tuck=air?1.f:0.f;break;
     case S_KO:*rot=-540*sm(t/1);p->flap=air?.8f+.3f*sinf(G.time*30):.1f;p->eye=EYE_X;p->tuck=air?1.f:0.f;if(!air&&f->landT>0)p->walk=.9f*(.5f+.5f*sinf(G.time*14));break;
@@ -581,7 +620,7 @@ static void draw_hud(void){
     if(n){gx_fillrect(0,664,LW,56,0x120a1a,.55f);gx_text_wrap(buf,24,684,1232,20,24,0xffe9a8,1);}
   }else if(G.phase==PH_INTRO||G.time<9){
     gx_fillrect(0,682,LW,38,0x120a1a,.5f);
-    gx_text(G.mode==M_PVP?"Cada jogador no seu controle:  Direcional mover · X pular · Quadrado bicar · Bolinha investida · L1 defender":"Direcional: mover   X: pular   Quadrado/Triângulo: bicada   Bolinha/R1: investida   L1/Baixo: defender   Options: pausa",640,701,19,0xffffff,0,0,0);
+    gx_text(G.mode==M_PVP?"Cada jogador no seu controle:  Direcional mover · X pular · Quadrado bicar · Bolinha investida · Baixo defender · L1 esquiva":"Direcional: mover   X: pular   Quadrado/Triângulo: bicada   Bolinha/R1: investida   Baixo/L2: defender   L1: esquiva   Options: pausa",640,701,19,0xffffff,0,0,0);
   }
 }
 static void draw_banners(void){
@@ -653,7 +692,7 @@ static void draw_over(void){
 static const char *DIFFN[3]={"Fácil","Normal","Difícil"};
 static const char *MODEN[4]={"Clássico vs CPU","Subida da Arena","Mundo Aberto","2 Jogadores"};
 static const char *MODED[4]={"Melhor de 3 rodadas contra a CPU.","Suba a arena: a cada vitória escolha um poder; os rivais ficam mais fortes.","Explore o mundo, lute, converse, compre poderes e construa seu império de galinheiros.","Dois jogadores, dois controles. Melhor de 3 rodadas."};
-static char menu_msg[64];static float menu_msgT=0;
+static char menu_msg[96];static float menu_msgT=0;
 static int row_ok(int r){return !(((menu.mode==M_ROGUE||menu.mode==M_WORLD)&&(r==1||r==3))||(menu.mode==M_PVP&&r==1));}
 static void world_start(void);
 static void menu_start(void){
@@ -714,7 +753,7 @@ static void draw_menu(void){
   for(int i=0;i<3;i++){float y=510+i*38;gx_text(sn[i],730,y,20,0xcdb3c1,0,0,1);gx_rrect(850,y-9,340,18,9,0x2a1c28,0,0);gx_rrect(850,y-9,fmaxf(20.f,340*c01(sv[i])),18,9,0xffc94a,0,0);}
   if(best_stage>0&&menu.mode==M_ROGUE){snprintf(v,sizeof v,"Recorde da Subida da Arena: etapa %d",best_stage);gx_text(v,640,666,22,0xbfe6ff,0,0,0);}
   if(menu_msgT>0){gx_fillrect(0,640,LW,34,0x120a1a,.7f);gx_text(menu_msg,640,657,22,0xffb0a0,0,0,0);}
-  gx_text("Cima/Baixo: escolher   Esquerda/Direita: mudar   X: confirmar",640,700,20,0xffffff,0,0,0);
+  gx_text(music_on?"Cima/Baixo: escolher   Esquerda/Direita: mudar   X: confirmar   Triângulo: música ligada":"Cima/Baixo: escolher   Esquerda/Direita: mudar   X: confirmar   Triângulo: música desligada",640,700,20,0xffffff,0,0,0);
 }
 static void draw_pause(void){
   dim(.6f);bigtext("PAUSA",640,250,100,0xffffff,0x3a1f4a);
@@ -1115,7 +1154,7 @@ static void draw_world_screen(void){
     int t=near_target();
     if(t>=0){const char *tx=t==100?"X: entrar no escritório":WD.npc[t].merchant?"X: falar com o vendedor":WD.npc[t].state==1?"X: conversar":"X: falar / desafiar";
       float w=gx_text_w(tx,22)+40;gx_rrect(640-w/2,640,w,40,12,0x1e1426,2,0xffffff);gx_text(tx,640,660,22,0xffffff,0,0,0);}
-    else gx_text("Direcional: andar · Options: voltar ao menu",640,700,20,0xffffff,0x1e1426,5,0);
+    else gx_text(music_on?"Direcional: andar · Triângulo: música (ligada) · Options: menu":"Direcional: andar · Triângulo: música (desligada) · Options: menu",640,700,20,0xffffff,0x1e1426,5,0);
   }
   /* dialog */
   if(WD.wm==WM_DIALOG){
@@ -1197,6 +1236,7 @@ void game_init(void){
   screen=SC_MENU;prevb=prevb2=0;
 }
 void game_set_autoplay(int on){autoplay=on;}
+int game_music_track(void){return !music_on?-1:(screen==SC_GAME?1:0);}
 void game_set_render(int on){norender=!on;}
 void game_debug_start(int mode,int p1,int p2,int diff){
   menu.mode=mode;menu.p1=p1;menu.p2=p2;menu.diff=diff;pad2=1;
@@ -1226,12 +1266,24 @@ static void norm_input(Input *c){
   if(c->lx<-.5f)c->buttons|=B_LEFT;if(c->lx>.5f)c->buttons|=B_RIGHT;
   if(c->ly<-.5f)c->buttons|=B_UP;if(c->ly>.5f)c->buttons|=B_DOWN;
 }
+/* Adaptive resolution: if the console cannot hold ~60 fps at 1280x720, drop the internal resolution to 960x540 (upscaled 2x). */
+static float dtAvg=.0167f,lowT=0;static int lowres=0;
+static void apply_res(void){int w=lowres?960:1280;gx_init(w,w*9/16);gx_identity();background();gx_store_bg();}
+static void adapt_res(float rawdt){
+  if(rawdt>.25f)return;
+  dtAvg+=(rawdt-dtAvg)*.06f;
+  if(lowres||screen==SC_MENU){lowT=0;return;}
+  if(dtAvg>.0215f)lowT+=rawdt;else lowT=fmaxf(0,lowT-rawdt);
+  if(lowT>1.5f){lowres=1;apply_res();}
+}
 void game_frame(const Input *in1,const Input *in2,float dt){
+  adapt_res(dt);
   if(dt>.05f)dt=.05f;if(dt<0)dt=0;
   Input c1=*in1,c2;memset(&c2,0,sizeof c2);if(in2)c2=*in2;
   norm_input(&c1);norm_input(&c2);
   unsigned pr1=c1.buttons&~prevb,pr2=c2.buttons&~prevb2;prevb=c1.buttons;prevb2=c2.buttons;
   pad2=c2.connected;
+  if((pr1&B_TRIANGLE)&&screen!=SC_GAME&&!(screen==SC_WORLD&&WD.wm!=WM_WALK))music_on=!music_on;
   if(menu_msgT>0)menu_msgT-=dt;
   if(WD.active&&screen!=SC_WORLD)world_tick(dt);
   if(screen==SC_MENU){
@@ -1250,3 +1302,6 @@ void game_frame(const Input *in1,const Input *in2,float dt){
     if(!norender){if(screen==SC_GAME)draw_game();else if(screen==SC_WORLD)draw_world_all();else draw_menu();}
   }
 }
+float game_debug_x(int slot){return G.f[slot].x;}
+float game_debug_hp(int slot){return G.f[slot].hp/G.f[slot].maxhp;}
+int game_debug_st(int slot){return G.f[slot].st;}
