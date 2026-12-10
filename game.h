@@ -29,3 +29,4 @@ void game_debug_cmd(int cmd,int a);
 int game_music_track(void);  /* -1 silence, 0 menu/world, 1 fight */
 float game_debug_x(int slot);float game_debug_hp(int slot);
 int game_debug_st(int slot);
+int game_debug_blocked(float x,float y);float game_debug_npc(int i,int c);

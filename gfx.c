@@ -160,7 +160,7 @@ void gx_poly(const float *pts,int n,uint32_t fill,float ol){
 
 /* rounded rectangle in logical coordinates (ignores the bird matrix) */
 void gx_rrect(float x,float y,float w,float h,float r,uint32_t fill,float ol,uint32_t olcol){
-  Mat sv=M;gx_identity();
+  Mat sv=M;gx_identity();x+=OX;y+=OY;
   float X0=x*KS,Y0=y*KS,X1=(x+w)*KS,Y1=(y+h)*KS,pad=(ol+2)*KS;
   Box bx=box_of(X0,Y0,X1,Y1,pad);
   float cx=(X0+X1)*.5f,cy=(Y0+Y1)*.5f,hx=(X1-X0)*.5f,hy=(Y1-Y0)*.5f,rr=r*KS,olw=ol*KS;
@@ -177,6 +177,7 @@ void gx_rrect(float x,float y,float w,float h,float r,uint32_t fill,float ol,uin
   M=sv;
 }
 void gx_fillrect(float x,float y,float w,float h,uint32_t col,float alpha){
+  x+=OX;y+=OY;
   int x0=(int)(x*KS),y0=(int)(y*KS),x1=(int)((x+w)*KS),y1=(int)((y+h)*KS);
   if(x0<0)x0=0;if(y0<0)y0=0;if(x1>RW)x1=RW;if(y1>RH)y1=RH;
   float sv=g_alpha;g_alpha=1.f;

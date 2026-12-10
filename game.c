@@ -770,23 +770,28 @@ static void draw_game(void){
 }
 
 /* ------------------------------------------------------------ open world */
-#define WORLD_W 6300.f
+#define WORLD_W 3840.f
+#define WORLD_H 2560.f
 #define NNPC 14
 #define NRING 4
 #define MAXROST 12
-#define HQ_X 320.f
-#define SHOP_X 2100.f
-#define BOSS_X 6000.f
-static const float RING_X[NRING]={640,920,1200,1480};
+#define HQ_X 480.f
+#define HQ_Y 1560.f
+#define SHOP_X 2250.f
+#define SHOP_Y 1830.f
+#define BOSS_X 3300.f
+#define BOSS_Y 430.f
+#define RING_Y 1900.f
+static const float RING_X[NRING]={560,880,1200,1520};
 static const int RING_COST[NRING]={200,500,1000,2000};
 static const int STAND_COST[3]={0,300,800};
 enum{WM_WALK,WM_DIALOG,WM_SHOP,WM_COOP};
 enum{O_TALK,O_FIGHT,O_LEAVE,O_RECRUIT,O_SHOP};
 typedef struct{int breed,lvl,xp;}Chick;
-typedef struct{float x,home,t,dir,wait,respawn;int breed,lvl,pers,name,face,state,boss,merchant;}NPC;   /* state 0 normal, 1 beaten, 2 gone */
+typedef struct{float x,y,home,homey,dx,dy,t,dir,wait,respawn;int breed,lvl,pers,name,face,state,boss,merchant;}NPC;   /* state 0 normal, 1 beaten, 2 gone */
 static struct{
   int init,active,wm;
-  float x,vx;int face;float t,saveT;
+  float x,y,vx,vy;int face;float t,saveT,clock;int day;
   int coins,earned,till,fights,bossDown;
   int perks[NPERKS];
   struct{int built,lvl,fighter,spar;float prog,popT;int popV;}ring[NRING];
@@ -798,7 +803,6 @@ static struct{
 }WD;
 static const int *world_perks(void){return WD.perks;}
 static const char *NAMES[14]={"Seu Milho","Dona Penha","Tia Cacareca","Pintadinha","Capitão Bico","Zé Esporão","Madame Pluma","Frango Júnior","Mestre Canjica","Valentina","Sargento Biquinho","Pipoca","Fofão","Galo Supremo"};
-static const float NPCX[12]={2450,2750,3050,3350,3650,3950,4250,4550,4850,5150,5400,2300};
 static const char *LN[4][5]={
  {"Bom dia! Já provou o milho do Seu Milho? É de primeira.","Dizem que o Galo Supremo nunca perdeu uma briga... mas todo galo um dia canta mais fino.","Estou só passeando, mas se quiser treinar comigo, eu aceito!","Ouvi falar de uma galinha no lago que bica mais rápido que o vento.","Meu sonho é ter um galinheiro só meu. Quem sabe o seu?"},
  {"Tem coragem de andar por aqui? Hmpf!","Tá olhando o quê? Vai encarar?","Já derrubei muita galinha metida a valente.","Se quer passar, vai ter que me vencer!","Penas grossas e bico duro, é assim que eu sou."},
@@ -807,6 +811,67 @@ static const char *LN[4][5]={
 static const char *LSHOP[3]={"Bem-vindo à Loja! Milho fresco e poderes novinhos.","Compre poderes e fique mais forte pra próxima luta!","Preço bom só aqui! Moedas na mão, poder no bico."};
 static const char *LBEAT[2]={"Você é forte! Se me contratar, eu luto no seu galinheiro.","Ai, meu bico... Mas gostei de você. Quer me contratar?"};
 
+/* ---- top-down world geometry (Stardew style): 60x40 tiles of 64 px, trees by hashed grid cells */
+static uint32_t hsh(uint32_t x){x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;x^=x>>16;return x;}
+static uint32_t mixc(uint32_t a,uint32_t b,float t){
+  int ar=a>>16&255,ag=a>>8&255,ab=a&255,br=b>>16&255,bg=b>>8&255,bb=b&255;
+  return(uint32_t)(((int)(ar+(br-ar)*t)<<16)|((int)(ag+(bg-ag)*t)<<8)|(int)(ab+(bb-ab)*t));
+}
+static const float PATHS[][4]={{1700,2000,2250,2000},{2250,1830,2250,2000},{2250,2000,2500,1500},{2500,1500,2500,1150},{2500,1150,2700,900},
+  {2700,900,3000,700},{3000,700,3300,520},{2250,2000,2900,2000},{2900,2000,3000,1850},{2500,1150,1900,1000},{1900,1000,1700,950},{1700,950,1000,700},{1900,1000,1900,450}};
+#define NPATH ((int)(sizeof PATHS/sizeof PATHS[0]))
+static const float NPCP[12][2]={{900,2320},{1700,2150},{2150,2300},{2650,2050},{2640,2330},{3250,1790},{2450,1250},{1700,880},{1000,640},{1900,420},{2800,1000},{3000,640}};
+static const float HOUSE[3][2]={{1950,1700},{2550,1650},{1850,2230}};
+static const float RECTS[][4]={{360,1500,600,1565},{418,1872,702,1902},{738,1872,1022,1902},{1058,1872,1342,1902},{1378,1872,1662,1902},
+  {2130,1785,2370,1830},{1865,1660,2035,1700},{2465,1610,2635,1650},{1765,2190,1935,2230},{3080,340,3120,440},{3480,340,3520,440}};
+#define NRECT ((int)(sizeof RECTS/sizeof RECTS[0]))
+static float dseg(float px,float py,float x0,float y0,float x1,float y1){
+  float vx=x1-x0,vy=y1-y0,l=vx*vx+vy*vy,t=l>0?((px-x0)*vx+(py-y0)*vy)/l:0;t=c01(t);
+  float dx=px-(x0+t*vx),dy=py-(y0+t*vy);return sqrtf(dx*dx+dy*dy);
+}
+static float path_dist(float x,float y){float m=1e9f;for(int i=0;i<NPATH;i++){float d=dseg(x,y,PATHS[i][0],PATHS[i][1],PATHS[i][2],PATHS[i][3]);if(d<m)m=d;}return m;}
+enum{T_GRASS,T_PATH,T_YARD,T_WATER,T_SAND,T_STONE};
+static int tile_type(int tx,int ty){
+  float x=tx*64.f+32,y=ty*64.f+32,lx=(x-3250)/520,ly=(y-2180)/240,q=lx*lx+ly*ly;
+  if(q<1)return T_WATER;if(q<1.3f)return T_SAND;
+  if(x>=220&&x<=1780&&y>=1430&&y<=2080)return T_YARD;
+  {float ax=x-3300,ay=y-470;if(ax*ax+ay*ay<300*300)return T_STONE;}
+  if(path_dist(x,y)<44)return T_PATH;
+  return T_GRASS;
+}
+static int zone_of(float x,float y){return(x>2750&&y<950)?4:y<1200?3:(x>2700&&y>1750)?2:x>1750?1:0;}
+static const char *ZN[5]={"Seu Galinheiro","Vila das Penas","Lago Cacarejo","Floresta Sombria","Arena do Galo Supremo"};
+static int tree_clear(float x,float y){
+  if(x>=200&&x<=1800&&y>=1410&&y<=2100)return 1;
+  {float ax=x-3300,ay=y-470;if(ax*ax+ay*ay<340*340)return 1;}
+  {float lx=(x-3250)/520,ly=(y-2180)/240;if(lx*lx+ly*ly<1.6f)return 1;}
+  if(path_dist(x,y)<75)return 1;
+  for(int i=0;i<12;i++){float dx=x-NPCP[i][0],dy=y-NPCP[i][1];if(dx*dx+dy*dy<150*150)return 1;}
+  {float dx=x-2250,dy=y-1900;if(dx*dx+dy*dy<280*280)return 1;}
+  for(int i=0;i<3;i++){float dx=x-HOUSE[i][0],dy=y-HOUSE[i][1];if(dx*dx+dy*dy<150*150)return 1;}
+  {float dx=x-3300,dy=y-430;if(dx*dx+dy*dy<200*200)return 1;}
+  return 0;
+}
+static int tree_get(int cx,int cy,float *ox,float *oy,float *os,int *kind){
+  uint32_t h=hsh((uint32_t)(cx*73856093)^(uint32_t)(cy*19349663)^0x9e37u);
+  float x=cx*128.f+16+((h&255)/255.f)*96,y=cy*128.f+16+(((h>>8)&255)/255.f)*96;
+  float pr=((h>>16)&0xffff)/65535.f;
+  int z=zone_of(x,y);
+  float dens=z==3?.5f:z==1?.10f:z==2?.12f:z==4?.08f:.07f;
+  if(x<260||x>WORLD_W-260||y<300||y>WORLD_H-200)dens=.85f;
+  if(pr>dens)return 0;
+  if(tree_clear(x,y))return 0;
+  *ox=x;*oy=y;*os=.8f+((h>>24)&31)/80.f;*kind=z;return 1;
+}
+static int blocked(float x,float y,float r){
+  if(x<120||x>WORLD_W-120||y<170||y>WORLD_H-90)return 1;
+  const float off[5][2]={{0,0},{r,0},{-r,0},{0,r*.6f},{0,-r*.6f}};
+  for(int k=0;k<5;k++)if(tile_type((int)floorf((x+off[k][0])/64.f),(int)floorf((y+off[k][1])/64.f))==T_WATER)return 1;
+  for(int i=0;i<NRECT;i++)if(x>RECTS[i][0]-r&&x<RECTS[i][2]+r&&y>RECTS[i][1]-r*.5f&&y<RECTS[i][3]+r*.5f)return 1;
+  for(int cy=(int)floorf((y-40)/128.f);cy<=(int)floorf((y+40)/128.f);cy++)for(int cx=(int)floorf((x-40)/128.f);cx<=(int)floorf((x+40)/128.f);cx++){
+    float tx,ty,ts;int tk;if(tree_get(cx,cy,&tx,&ty,&ts,&tk)){float dx=x-tx,dy=y-ty;if(dx*dx+dy*dy<(r+16*ts)*(r+16*ts))return 1;}}
+  return 0;
+}
 static int perk_price(int i){int base=PERKS[i].rar==0?60:PERKS[i].rar==1?140:320;return base*(5+4*WD.perks[i])/5;}
 static int ref_power(void){int s=0;for(int i=0;i<NPERKS;i++)s+=WD.perks[i];return 1+(int)(s*.6f);}
 static const char *fame_title(void){
@@ -815,13 +880,13 @@ static const char *fame_title(void){
 }
 static void wmsg(const char *m){snprintf(WD.msg,sizeof WD.msg,"%s",m);WD.msgT=3.2f;}
 static void npc_spawn(int i,int respawn){
-  NPC *n=&WD.npc[i];float keepx=n->x;
+  NPC *n=&WD.npc[i];float kx=n->x,ky=n->y;
   memset(n,0,sizeof *n);
-  if(i==0){n->merchant=1;n->x=n->home=SHOP_X-150;n->breed=5;n->lvl=1;n->name=0;n->face=-1;n->pers=3;return;}
-  if(i==13){n->boss=1;n->x=n->home=BOSS_X;n->breed=2;n->lvl=16;n->name=13;n->face=-1;n->pers=1;return;}
-  n->home=n->x=NPCX[i-1];if(respawn)n->x=keepx;
-  n->lvl=1+(int)((n->home-2200)/280);if(n->lvl<1)n->lvl=1;
-  n->breed=irand(NBREEDS);n->name=1+((i-1)%12);n->pers=irand(3);n->face=irand(2)?1:-1;n->dir=0;n->wait=rnd(.5f,3);
+  if(i==0){n->merchant=1;n->x=n->home=SHOP_X+90;n->y=n->homey=SHOP_Y+70;n->breed=5;n->lvl=1;n->name=0;n->face=-1;n->pers=3;return;}
+  if(i==13){n->boss=1;n->x=n->home=BOSS_X;n->y=n->homey=BOSS_Y;n->breed=2;n->lvl=16;n->name=13;n->face=-1;n->pers=1;return;}
+  n->home=n->x=NPCP[i-1][0];n->homey=n->y=NPCP[i-1][1];if(respawn){n->x=kx;n->y=ky;}
+  n->lvl=i;
+  n->breed=irand(NBREEDS);n->name=1+((i-1)%12);n->pers=irand(3);n->face=irand(2)?1:-1;n->wait=rnd(.5f,3);
 }
 static void world_defaults(void){
   memset(&WD,0,sizeof WD);WD.init=1;WD.coins=50;for(int i=0;i<NRING;i++){WD.ring[i].lvl=1;WD.ring[i].fighter=-1;WD.ring[i].spar=-1;}
@@ -845,7 +910,7 @@ static void world_load(FILE *fp){
 }
 static void world_start(void){
   if(!WD.init)world_defaults();
-  WD.active=1;WD.wm=WM_WALK;WD.x=560;WD.vx=0;WD.face=1;WD.msgT=0;WD.saveT=0;
+  WD.active=1;WD.wm=WM_WALK;WD.x=HQ_X;WD.y=HQ_Y+110;WD.vx=WD.vy=0;WD.face=1;WD.msgT=0;WD.saveT=0;WD.clock=480;WD.day=1;
   for(int i=0;i<NNPC;i++)npc_spawn(i,0);
   if(WD.bossDown)WD.npc[13].state=1;
   screen=SC_WORLD;
@@ -855,6 +920,7 @@ static int fighter_free(int idx,int except_ring){for(int i=0;i<NRING;i++)if(i!=e
 static void world_tick(float dt){
   if(!WD.active)return;
   WD.t+=dt;if(WD.msgT>0)WD.msgT-=dt;
+  WD.clock+=dt*1.6667f;if(WD.clock>=1440){WD.clock-=1440;WD.day++;}
   for(int i=0;i<NRING;i++){
     if(WD.ring[i].popT>0)WD.ring[i].popT-=dt;
     if(!WD.ring[i].built||WD.ring[i].fighter<0)continue;
@@ -910,15 +976,15 @@ static void world_duel_result(int winner){
     open_dialog(WD.cur);
     save_game();
   }else{
-    int lost=WD.coins/10;WD.coins-=lost;WD.x=560;WD.wm=WM_WALK;
+    int lost=WD.coins/10;WD.coins-=lost;WD.x=HQ_X;WD.y=HQ_Y+110;WD.wm=WM_WALK;
     char m[96];snprintf(m,sizeof m,"Você desmaiou e perdeu %d moedas. Acordou no galinheiro.",lost);wmsg(m);
     save_game();
   }
 }
 static int near_target(void){
-  float best=150;int t=-1;
-  if(fabsf(WD.x-HQ_X)<best){best=fabsf(WD.x-HQ_X);t=100;}
-  for(int i=0;i<NNPC;i++){NPC *n=&WD.npc[i];if(n->state==2)continue;float d=fabsf(WD.x-n->x);if(d<best){best=d;t=i;}}
+  float best=125;int t=-1;
+  {float dx=WD.x-HQ_X,dy=WD.y-(HQ_Y+50),d=sqrtf(dx*dx+dy*dy);if(d<115){best=d;t=100;}}
+  for(int i=0;i<NNPC;i++){NPC *n=&WD.npc[i];if(n->state==2)continue;float dx=WD.x-n->x,dy=WD.y-n->y,d=sqrtf(dx*dx+dy*dy);if(d<best){best=d;t=i;}}
   return t;
 }
 static void world_step(const Input *in,unsigned pr,float dt){
@@ -928,14 +994,20 @@ static void world_step(const Input *in,unsigned pr,float dt){
     if(n->state==2){n->respawn-=dt;if(n->respawn<-3)npc_spawn(i,0);continue;}
     if(n->state||n->merchant||n->boss)continue;
     n->t+=dt;n->wait-=dt;
-    if(n->wait<=0){n->dir=irand(3)-1.f;n->wait=rnd(1,3.5f);}
-    if(WD.wm==WM_DIALOG&&WD.cur==i)n->dir=0;
-    n->x=clampf(n->x+n->dir*45*dt,n->home-130,n->home+130);if(n->dir)n->face=n->dir>0?1:-1;
+    if(n->wait<=0){int k=irand(9);n->dx=k%3-1.f;n->dy=k/3-1.f;float l=sqrtf(n->dx*n->dx+n->dy*n->dy);if(l>0){n->dx/=l;n->dy/=l;}n->dir=l>0;n->wait=rnd(1,3.5f);}
+    if(WD.wm==WM_DIALOG&&WD.cur==i){n->dx=n->dy=0;n->dir=0;}
+    if(n->dx||n->dy){float nx=n->x+n->dx*45*dt,ny=n->y+n->dy*45*dt;
+      if(fabsf(nx-n->home)<=130&&fabsf(ny-n->homey)<=130&&!blocked(nx,ny,14)){n->x=nx;n->y=ny;}else{n->dx=n->dy=0;n->dir=0;}
+      if(n->dx)n->face=n->dx>0?1:-1;}
   }
   if(WD.wm==WM_WALK){
-    float ax=0;if(in->buttons&B_LEFT)ax-=1;if(in->buttons&B_RIGHT)ax+=1;if(in->lx<-.3f||in->lx>.3f)ax=in->lx;
-    float spd=380;WD.vx+=(ax*spd-WD.vx)*fminf(1,dt*10);WD.x=clampf(WD.x+WD.vx*dt,60,WORLD_W-60);
-    if(ax)WD.face=ax>0?1:-1;WD.t+=0;
+    float ax=0,ay=0;if(in->buttons&B_LEFT)ax-=1;if(in->buttons&B_RIGHT)ax+=1;if(in->buttons&B_UP)ay-=1;if(in->buttons&B_DOWN)ay+=1;
+    if(in->lx<-.3f||in->lx>.3f)ax=in->lx;if(in->ly<-.3f||in->ly>.3f)ay=in->ly;
+    {float l=sqrtf(ax*ax+ay*ay);if(l>1){ax/=l;ay/=l;}}
+    float spd=300;WD.vx+=(ax*spd-WD.vx)*fminf(1,dt*12);WD.vy+=(ay*spd-WD.vy)*fminf(1,dt*12);
+    {float nx=WD.x+WD.vx*dt;if(!blocked(nx,WD.y,14))WD.x=nx;else WD.vx=0;}
+    {float ny=WD.y+WD.vy*dt;if(!blocked(WD.x,ny,14))WD.y=ny;else WD.vy=0;}
+    if(ax)WD.face=ax>0?1:-1;
     if(pr&B_OPTIONS){save_game();screen=SC_MENU;return;}
     if(pr&B_CROSS){int t=near_target();
       if(t==100){WD.wm=WM_COOP;WD.coopSel=0;}
@@ -999,26 +1071,20 @@ static void world_step(const Input *in,unsigned pr,float dt){
   }
 }
 
-/* ---- world drawing */
-static uint32_t hsh(uint32_t x){x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;x^=x>>16;return x;}
-static uint32_t mixc(uint32_t a,uint32_t b,float t){
-  int ar=a>>16&255,ag=a>>8&255,ab=a&255,br=b>>16&255,bg=b>>8&255,bb=b&255;
-  return(uint32_t)(((int)(ar+(br-ar)*t)<<16)|((int)(ag+(bg-ag)*t)<<8)|(int)(ab+(bb-ab)*t));
+/* ---- world drawing (top-down, y-sorted) */
+static float camx=0,camy=0;
+static const uint32_t ZG[5]={0x7fae55,0x8cbf5a,0x9ac97a,0x4f7d45,0x6a6258};
+static const float ZCX[5]={900,2250,3250,1900,3300},ZCY[5]={1900,1850,2150,700,450};
+static uint32_t grass_col(float x,float y){
+  float w[5],tot=0,r=0,g=0,b=0;
+  for(int k=0;k<5;k++){float dx=x-ZCX[k],dy=y-ZCY[k],d2=dx*dx+dy*dy+4e4f;w[k]=1.f/(d2*d2)*1e12f;tot+=w[k];}
+  for(int k=0;k<5;k++){float q=w[k]/tot;r+=q*(ZG[k]>>16&255);g+=q*(ZG[k]>>8&255);b+=q*(ZG[k]&255);}
+  return(uint32_t)(((int)r<<16)|((int)g<<8)|(int)b);
 }
-static const float ZC[5]={900,2500,3800,4950,5900};
-static const uint32_t SKYT[5]={0xffa878,0x6fbef5,0x58aef0,0x6c8ca6,0x4a2444};
-static const uint32_t SKYB[5]={0xffe2a8,0xd2ecff,0xc4ecff,0xaac0b6,0xe88c5c};
-static const uint32_t GRASS[5]={0x7fae55,0x8cbf5a,0x9ac97a,0x4f7d45,0x6a5a58};
-static const uint32_t HILLC[5]={0x6d9a5a,0x74ad66,0x78b894,0x3f6a3c,0x4a3a46};
-static const uint32_t PATHC[5]={0xc9a06a,0xcfa972,0xd6bf88,0x9a8058,0x8a7a78};
-static uint32_t zcol(const uint32_t *tab,float x){
-  if(x<=ZC[0])return tab[0];
-  for(int i=0;i<4;i++)if(x<ZC[i+1])return mixc(tab[i],tab[i+1],sm((x-ZC[i])/(ZC[i+1]-ZC[i])));
-  return tab[4];
+static uint32_t shade(uint32_t c,int d){
+  int r=(int)(c>>16&255)+d,g=(int)(c>>8&255)+d,b=(int)(c&255)+d;
+  r=r<0?0:r>255?255:r;g=g<0?0:g>255?255:g;b=b<0?0:b>255?255:b;return(uint32_t)(r<<16|g<<8|b);
 }
-static int zone_of(float x){return x<1800?0:x<3200?1:x<4400?2:x<5500?3:4;}
-static const char *ZN[5]={"Seu Galinheiro","Vila das Penas","Lago Cacarejo","Floresta Sombria","Arena do Galo Supremo"};
-static float camx=0;
 static void draw_barn(float sx){
   gx_fillrect(sx-120,430,240,165,0xaa342c,1);{float r[6]={sx-140,430,sx,330,sx+140,430};gx_poly(r,3,0x82261f,0);}
   gx_fillrect(sx-35,500,70,95,0xf0e8d7,1);gx_line(sx-35,500,sx+35,595,5,0xaa342c);gx_line(sx+35,500,sx-35,595,5,0xaa342c);
@@ -1031,6 +1097,17 @@ static void draw_shop(float sx){
   for(int k=0;k<6;k++){float x=sx-130+k*43.3f;if(k%2==0){float q[8]={x,400,x+43.3f,400,x+38,440,x+5,440};gx_poly(q,4,0xd23c3c,0);}}
   gx_rrect(sx-60,360,120,34,8,0xf3e2b0,3,0x5a3a1e);gx_text("LOJA",sx,377,26,0x5a3a1e,0,0,0);
   for(int k=0;k<4;k++){gx_ellipse(sx-70+k*30,484,12,10,0,0xf2c53a,2);}
+}
+static void draw_house(float sx,int v){
+  static const uint32_t RF[3]={0x3a6aa8,0x8a4a8a,0xb86a2a},WL[3]={0xefe2c4,0xe8d4d4,0xd8e8d0};
+  gx_fillrect(sx-85,490,170,105,WL[v],1);{float r[6]={sx-108,490,sx,408,sx+108,490};gx_poly(r,3,RF[v],2);}
+  gx_fillrect(sx+50,420,18,44,0x7a4a3a,1);
+  gx_fillrect(sx-18,535,36,60,0x5a3a1e,1);gx_ellipse(sx+10,566,3,3,0,0xf2c53a,0);
+  gx_rrect(sx-72,515,34,32,4,0xbfe6ff,3,0x5a3a1e);gx_rrect(sx+38,515,34,32,4,0xbfe6ff,3,0x5a3a1e);
+}
+static void draw_gate(float bx){
+  gx_fillrect(bx-220,330,40,270,0x3a2a3a,1);gx_fillrect(bx+180,330,40,270,0x3a2a3a,1);
+  gx_rrect(bx-220,320,440,60,10,0x5a2a4a,4,0xffc94a);gx_text("ARENA DO CHEFÃO",bx,350,30,0xffe45a,0x2a1424,6,0);
 }
 static void draw_ring_back(int i,float sx){
   float cx=sx;
@@ -1068,93 +1145,134 @@ static void draw_ring_birds(int i,float sx){
   draw_bird(a,sx-42,606,0,0,1,&pa,sa);
   char nb[40];snprintf(nb,sizeof nb,"%s · Nv %d",a->name,c->lvl);gx_text(nb,sx,455,18,0xffffff,0x3a1f4a,4,0);
 }
-static void draw_npc(const NPC *n,int idx){
+static void draw_npc_at(const NPC *n,int idx,float sx,float sy){
   if(n->state==2)return;
-  const Breed *br=&BREEDS[n->breed];float s=br->sc*(n->boss?.75f:.55f);
-  float sx=n->x-camx;if(sx<-250||sx>1530)return;
-  Pose p={0};p.phase=n->x/24;p.walk=(n->state==0&&n->dir!=0)?.8f:0;p.flap=.05f;p.peck=.06f*sinf(WD.t*5+idx);p.eye=EYE_NORMAL;
-  float hop=0;
+  const Breed *br=&BREEDS[n->breed];float s=br->sc*(n->boss?.4f:.27f);
+  Pose p={0};p.phase=n->x/24+n->y/24;p.walk=(n->state==0&&n->dir!=0)?.8f:0;p.flap=.05f;p.peck=.06f*sinf(WD.t*5+idx);p.eye=EYE_NORMAL;
   if(n->state==1){p.eye=EYE_DIZZY;p.peck=.4f;p.flap=0;}
   if(n->boss&&!WD.bossDown)p.eye=EYE_ANGRY;
   if(n->merchant||(WD.wm==WM_DIALOG&&WD.cur==idx))p.mouth=.4f+.4f*sinf(WD.t*12)>.4f?1.f:0.f;
+  gx_origin(0,sy-GY);gx_identity();
   gx_alpha(.3f);gx_ellipse(sx,GY+2,br->hw*s*1.3f,10,0,0x28140a,0);gx_alpha(1);
-  draw_bird(br,sx,GY-hop,n->face<0,0,1,&p,s);
-  /* label */
-  char lb[64];if(n->merchant)snprintf(lb,sizeof lb,"%s · Loja",NAMES[n->name]);
-  else if(n->boss)snprintf(lb,sizeof lb,"%s · Nv %d",NAMES[n->name],n->lvl);
-  else snprintf(lb,sizeof lb,"%s · Nv %d",NAMES[n->name],n->lvl);
+  draw_bird(br,sx,GY,n->face<0,0,1,&p,s);
+  char lb[64];if(n->merchant)snprintf(lb,sizeof lb,"%s · Loja",NAMES[n->name]);else snprintf(lb,sizeof lb,"%s · Nv %d",NAMES[n->name],n->lvl);
   float ly=GY-s*480-8;float w=gx_text_w(lb,20)+22;
   uint32_t col=0xffffff;
   if(!n->merchant){int r=ref_power();col=n->state==1?0xbfe6ff:(n->lvl<=r+1?0x9bff9b:n->lvl<=r+3?0xffe45a:0xff9a8a);}
   gx_rrect(sx-w/2,ly-14,w,28,10,0x1e1426,0,0);gx_text(lb,sx,ly,20,col,0,0,0);
+  gx_origin(0,0);gx_identity();
+}
+static void draw_player_at(float sx,float sy){
+  const Breed *br=&BREEDS[menu.p1];Pose p={0};
+  float sp=sqrtf(WD.vx*WD.vx+WD.vy*WD.vy);
+  p.phase=(WD.x+WD.y)/24;p.walk=c01(sp/240);p.flap=.05f+.1f*p.walk;p.peck=.06f*sinf(WD.t*5);p.eye=EYE_NORMAL;
+  float s=br->sc*.27f;
+  gx_origin(0,sy-GY);gx_identity();
+  gx_alpha(.3f);gx_ellipse(sx,GY+2,br->hw*s*1.3f,10,0,0x28140a,0);gx_alpha(1);
+  draw_bird(br,sx,GY,WD.face<0,0,1,&p,s);
+  gx_rrect(sx-34,GY-s*480-22,68,26,10,0x4a3260,2,0xffc94a);gx_text("VOCÊ",sx,GY-s*480-9,18,0xffffff,0,0,0);
+  gx_origin(0,0);gx_identity();
+}
+static void draw_tree(float sx,float sy,float s,int zone){
+  uint32_t dk=zone==3?0x2f5a30:0x4f8f45,md=zone==3?0x3a6a38:0x5a9f4f,lt=zone==3?0x4a8048:0x6cb25c;
+  gx_alpha(.28f);gx_ellipse(sx,sy+4,44*s,12*s,0,0x20300f,0);gx_alpha(1);
+  gx_fillrect(sx-8*s,sy-72*s,16*s,72*s,0x5a3a22,1);
+  gx_ellipse(sx,sy-98*s,54*s,48*s,0,dk,0);
+  gx_ellipse(sx-28*s,sy-72*s,36*s,30*s,0,md,0);gx_ellipse(sx+30*s,sy-74*s,34*s,28*s,0,md,0);
+  gx_ellipse(sx-10*s,sy-112*s,26*s,18*s,0,lt,0);
+}
+typedef struct{float y,x,s;int kind,id;}DI;
+static int di_cmp(const void *a,const void *b){float d=((const DI*)a)->y-((const DI*)b)->y;return d<0?-1:d>0?1:0;}
+static void draw_ground(void){
+  int tx0=(int)floorf(camx/64),tx1=(int)floorf((camx+1279)/64),ty0=(int)floorf(camy/64),ty1=(int)floorf((camy+719)/64);
+  for(int ty=ty0;ty<=ty1;ty++)for(int tx=tx0;tx<=tx1;tx++){
+    uint32_t h=hsh((uint32_t)(tx*2654435761u)^(uint32_t)(ty*40503u)),col;int tt=tile_type(tx,ty);float wx=tx*64.f+32,wy=ty*64.f+32;
+    int jit=(int)(h%9)-4;
+    switch(tt){
+      case T_WATER:col=((tx+ty+(int)(WD.t*1.4f))%5==0)?0x66b9f0:0x4aa8e8;break;
+      case T_SAND:col=shade(0xe5d49a,jit);break;
+      case T_YARD:col=shade(0xc49660,jit);break;
+      case T_STONE:col=shade(((tx+ty)&1)?0x8a7a78:0x7e6f6d,jit);break;
+      case T_PATH:col=shade(mixc(grass_col(wx,wy),0xd2b07a,.85f),jit);break;
+      default:col=shade(grass_col(wx,wy),jit+(((tx^ty)&1)?3:-3));
+    }
+    float sx=tx*64.f-camx,sy=ty*64.f-camy;
+    gx_fillrect(sx,sy,65,65,col,1);
+    if(tt==T_GRASS){
+      if(h%11==0){for(int f=0;f<3;f++){float fx=sx+14+(h>>(4+f*3)&31)+f*8,fy=sy+14+(h>>(7+f*3)&31);gx_line(fx,fy+7,fx,fy,2,0x3f7a40);gx_ellipse(fx,fy-2,4,4,0,((h>>f)&1)?0xff7ab0:0xffe45a,0);}}
+      else if(h%7==1){float fx=sx+10+(h>>8&31),fy=sy+34+(h>>13&15);for(int k=0;k<3;k++)gx_line(fx+k*5,fy,fx+k*5+2,fy-9,2,shade(col,-26));}
+      else if(h%29==3){gx_ellipse(sx+30,sy+40,13,8,0,0x9a9aa2,2);}
+    }else if(tt==T_YARD&&h%9==0){gx_line(sx+12,sy+20,sx+30,sy+16,2,0xd8b878);gx_line(sx+34,sy+46,sx+50,sy+42,2,0xd8b878);}
+    else if(tt==T_SAND&&h%8==0){gx_ellipse(sx+30,sy+30,5,3,0,0xf3e8bd,0);}
+  }
+}
+static void draw_night(void){
+  float h=WD.clock/60.f,a;
+  if(h<5||h>=21)a=.55f;else if(h<7.5f)a=.55f*(7.5f-h)/2.5f;else if(h<18)a=0;else a=.55f*(h-18)/3.f;
+  if(a>.01f)gx_fillrect(0,0,LW,LH,0x0b1038,a);
+  if(h>=17&&h<19.5f){float u=1-fabsf(h-18.2f)/1.3f;if(u>0)gx_fillrect(0,0,LW,LH,0xff8a3a,.14f*u);}
+}
+static void draw_minimap(void){
+  float k=240.f/WORLD_W,mx=1016,my=534;
+  gx_rrect(mx-6,my-6,252,172,10,0x1e1426,2,0x8fd3ff);
+  gx_fillrect(mx,my,240,160,0x7fae55,1);
+  gx_fillrect(mx,my,WORLD_W*k,1200*k,0x4f7d45,1);
+  gx_fillrect(mx+2750*k,my,(WORLD_W-2750)*k,950*k,0x6a6258,1);
+  gx_fillrect(mx+1750*k,my+1200*k,950*k,(WORLD_H-1200)*k,0x8cbf5a,1);
+  gx_fillrect(mx+220*k,my+1430*k,1560*k,650*k,0xc49660,1);
+  gx_ellipse(mx+3250*k,my+2180*k,520*k,240*k,0,0x4aa8e8,0);
+  for(int i=0;i<NPATH;i++)gx_line(mx+PATHS[i][0]*k,my+PATHS[i][1]*k,mx+PATHS[i][2]*k,my+PATHS[i][3]*k,2,0xd2b07a);
+  gx_fillrect(mx+HQ_X*k-3,my+HQ_Y*k-3,7,7,0xc83232,1);
+  gx_fillrect(mx+SHOP_X*k-3,my+SHOP_Y*k-3,7,7,0xffd23a,1);
+  gx_star(mx+BOSS_X*k,my+BOSS_Y*k,7,5,0,0xb050e0,0x2a1424);
+  if(((int)(WD.t*3))&1)gx_ellipse(mx+WD.x*k,my+WD.y*k,4,4,0,0xffffff,1.5f);else gx_ellipse(mx+WD.x*k,my+WD.y*k,4,4,0,0xffe45a,1.5f);
 }
 static void draw_world_screen(void){
-  gx_identity();
-  float cx0=WD.x;camx=clampf(cx0-640,0,WORLD_W-1280);
-  float mid=camx+640;
-  uint32_t st=zcol(SKYT,mid),sb=zcol(SKYB,mid);
-  for(int i=0;i<12;i++)gx_fillrect(0,i*40.f,LW,41,mixc(st,sb,i/11.f),1);
-  gx_alpha(.9f);gx_ellipse(1060,130,zone_of(mid)==4?110:70,zone_of(mid)==4?110:70,0,zone_of(mid)==4?0xffb070:0xfff1b8,0);gx_alpha(1);
-  gx_alpha(.8f);
-  for(int k=0;k<5;k++){float x=fmodf(k*330.f-camx*.1f+3300.f,1650.f)-185.f,y=70+(k%3)*45.f;gx_ellipse(x,y,70,22,0,0xffffff,0);gx_ellipse(x+45,y-12,50,22,0,0xffffff,0);gx_ellipse(x-40,y+4,45,16,0,0xffffff,0);}
-  gx_alpha(1);
-  uint32_t hc=zcol(HILLC,mid);
-  {float sp=camx*.25f;int i0=(int)floorf(sp/500);for(int i=i0-1;i<i0+4;i++){float h=90+(hsh((uint32_t)(i+500))%70);gx_ellipse(i*500+250-sp,500,340,h,0,hc,0);}}
-  int zc=zone_of(mid);
-  {float sp=camx*.55f;int i0=(int)floorf(sp/230);
-   for(int i=i0-1;i<i0+7;i++){uint32_t h=hsh((uint32_t)(i+900));int dense=zc==3||(h%4==0);if(zc==4)dense=0;if(!dense)continue;
-     float x=i*230+(h%60)-sp,hh=70+(h>>8)%50;
-     gx_fillrect(x-6,500-hh,12,hh,0x5a3a22,1);gx_ellipse(x,500-hh-20,40,36,0,zc==3?0x2f5a30:0x4f8f45,0);gx_ellipse(x-22,500-hh,28,24,0,zc==3?0x3a6a38:0x5a9f4f,0);}}
-  gx_fillrect(0,498,LW,222,zcol(GRASS,mid),1);
-  /* lake */
-  {float lx=3800-camx;if(lx>-700&&lx<1980){gx_ellipse(lx,545,540,46,0,0x4aa8e8,0);gx_alpha(.4f);gx_ellipse(lx-100,540,200,12,0,0xffffff,0);gx_ellipse(lx+180,552,140,8,0,0xffffff,0);gx_alpha(1);}}
-  gx_fillrect(0,590,LW,130,zcol(PATHC,mid),1);
-  /* decor cells */
-  {int c0=(int)floorf(camx/150);for(int c=c0-1;c<c0+10;c++){uint32_t h=hsh((uint32_t)c+77);float wx=c*150+(h%90);float sx=wx-camx;int z=zone_of(wx);
-     if(wx>HQ_X-150&&wx<1700)continue; /* keep home area clear */
-     int k=(h>>8)%6;
-     if(k==0){gx_ellipse(sx,592,34,22,0,z==3?0x356a38:0x5a9f4f,0);gx_ellipse(sx+20,596,22,16,0,z==3?0x3f7a40:0x68af5a,0);}
-     else if(k==1&&z!=4){for(int f=0;f<4;f++){float fx=sx-18+f*12;gx_line(fx,596,fx,584,2,0x3f7a40);gx_ellipse(fx,582,5,5,0,f%2?0xff7ab0:0xffe45a,0);}}
-     else if(k==2){gx_ellipse(sx,598,26,14,0,z==4?0x5a4a4a:0x9a9aa2,2);}
-     else if(k==3&&z==3){gx_fillrect(sx-9,430,18,170,0x4a2e1a,1);gx_ellipse(sx,410,70,60,0,0x2a5a30,0);gx_ellipse(sx-40,440,46,36,0,0x347038,0);gx_ellipse(sx+42,438,46,36,0,0x347038,0);}
-     else if(k==3&&z==2){for(int r=0;r<5;r++){gx_line(sx+r*8,598,sx+r*8+(r-2)*3,560,3,0x5a8f3a);}}
-     else if(k==4){for(int f=0;f<10;f++)gx_line(sx-30+f*7,598,sx-30+f*7+3,590,2,0x4f8f45);}
-  }}
-  /* fixed structures */
-  draw_barn(HQ_X-camx);
-  gx_fillrect(HQ_X-camx-6,596,12,10,0x6a4424,1);
-  for(int i=0;i<NRING;i++){float sx=RING_X[i]-camx;if(sx>-250&&sx<1530)draw_ring_back(i,sx);}
-  draw_shop(SHOP_X-camx);
-  {float bx=BOSS_X-camx;if(bx>-400&&bx<1700){
-    gx_fillrect(bx-220,330,40,270,0x3a2a3a,1);gx_fillrect(bx+180,330,40,270,0x3a2a3a,1);
-    gx_rrect(bx-220,320,440,60,10,0x5a2a4a,4,0xffc94a);gx_text("ARENA DO CHEFÃO",bx,350,30,0xffe45a,0x2a1424,6,0);
-    gx_ellipse(bx,604,180,26,0,0x8a7a78,3);}}
-  /* characters */
-  for(int i=0;i<NRING;i++){float sx=RING_X[i]-camx;if(sx>-250&&sx<1530)draw_ring_birds(i,sx);}
-  for(int i=0;i<NNPC;i++)draw_npc(&WD.npc[i],i);
-  for(int i=0;i<NRING;i++){float sx=RING_X[i]-camx;if(sx>-250&&sx<1530)draw_ring_front(i,sx);}
-  {const Breed *br=&BREEDS[menu.p1];Pose p={0};float sx=WD.x-camx;
-   p.phase=WD.x/24;p.walk=c01(fabsf(WD.vx)/260);p.flap=.05f+.1f*p.walk;p.peck=.06f*sinf(WD.t*5);p.eye=EYE_NORMAL;
-   float s=br->sc*.55f;
-   gx_alpha(.3f);gx_ellipse(sx,GY+2,br->hw*s*1.3f,10,0,0x28140a,0);gx_alpha(1);
-   draw_bird(br,sx,GY,WD.face<0,0,1,&p,s);
-   gx_rrect(sx-34,GY-s*480-22,68,26,10,0x4a3260,2,0xffc94a);gx_text("VOCÊ",sx,GY-s*480-9,18,0xffffff,0,0,0);}
+  gx_origin(0,0);gx_identity();
+  camx=floorf(clampf(WD.x-640,0,WORLD_W-1280));camy=floorf(clampf(WD.y-380,0,WORLD_H-720));
+  draw_ground();
+  /* y-sorted scene */
+  static DI di[400];int nd=0;
+  {int cx0=(int)floorf((camx-80)/128.f),cx1=(int)floorf((camx+1280+80)/128.f),cy0=(int)floorf(camy/128.f),cy1=(int)floorf((camy+720+190)/128.f);
+   for(int cy=cy0;cy<=cy1;cy++)for(int cx=cx0;cx<=cx1&&nd<380;cx++){float x,y,s;int k;if(tree_get(cx,cy,&x,&y,&s,&k)){di[nd].y=y;di[nd].x=x;di[nd].s=s;di[nd].kind=6;di[nd].id=k;nd++;}}}
+  di[nd].y=HQ_Y;di[nd].x=HQ_X;di[nd].kind=0;di[nd++].id=0;
+  for(int i=0;i<NRING;i++){di[nd].y=RING_Y;di[nd].x=RING_X[i];di[nd].kind=1;di[nd++].id=i;}
+  di[nd].y=SHOP_Y;di[nd].x=SHOP_X;di[nd].kind=2;di[nd++].id=0;
+  for(int i=0;i<3;i++){di[nd].y=HOUSE[i][1];di[nd].x=HOUSE[i][0];di[nd].kind=3;di[nd++].id=i;}
+  di[nd].y=BOSS_Y+10;di[nd].x=BOSS_X;di[nd].kind=7;di[nd++].id=0;
+  for(int i=0;i<NNPC;i++)if(WD.npc[i].state!=2){di[nd].y=WD.npc[i].y;di[nd].x=WD.npc[i].x;di[nd].kind=4;di[nd++].id=i;}
+  di[nd].y=WD.y;di[nd].x=WD.x;di[nd].kind=5;di[nd++].id=0;
+  qsort(di,nd,sizeof(DI),di_cmp);
+  for(int i=0;i<nd;i++){
+    float sx=di[i].x-camx,sy=di[i].y-camy;
+    if(sx<-420||sx>1700||sy<-60||sy>980)continue;
+    switch(di[i].kind){
+      case 6:draw_tree(sx,sy,di[i].s,di[i].id);break;
+      case 0:gx_origin(0,sy-595);gx_identity();draw_barn(sx);gx_origin(0,0);gx_identity();break;
+      case 1:gx_origin(0,sy-606);gx_identity();draw_ring_back(di[i].id,sx);draw_ring_birds(di[i].id,sx);draw_ring_front(di[i].id,sx);gx_origin(0,0);gx_identity();break;
+      case 2:gx_origin(0,sy-595);gx_identity();draw_shop(sx);gx_origin(0,0);gx_identity();break;
+      case 3:gx_origin(0,sy-595);gx_identity();draw_house(sx,di[i].id);gx_origin(0,0);gx_identity();break;
+      case 7:gx_origin(0,sy-600);gx_identity();draw_gate(sx);gx_origin(0,0);gx_identity();break;
+      case 4:draw_npc_at(&WD.npc[di[i].id],di[i].id,sx,sy);break;
+      case 5:draw_player_at(sx,sy);break;
+    }
+  }
+  draw_night();
   /* HUD */
   char b[96];
   gx_rrect(24,20,300,50,14,0x1e1426,2,0xffc94a);gx_ellipse(52,45,14,14,0,0xffd23a,3);snprintf(b,sizeof b,"%d",WD.coins);gx_text(b,76,45,30,0xffffff,0,0,1);
   if(WD.till>0){snprintf(b,sizeof b,"Cofre: %d",WD.till);gx_text(b,336,45,22,0xffe9a8,0x1e1426,5,1);}
   gx_rrect(900,20,356,50,14,0x1e1426,2,0x8fd3ff);gx_text(fame_title(),1078,45,22,0xffffff,0,0,0);
-  /* mini map */
-  gx_fillrect(340,84,600,8,0x1e1426,.7f);
-  for(int z=1;z<5;z++){static const float zb[5]={0,1800,3200,4400,5500};gx_fillrect(340+600*zb[z]/WORLD_W-1,80,2,16,0xffffff,.6f);}
-  gx_ellipse(340+600*WD.x/WORLD_W,88,7,7,0,0xffe45a,2);
-  gx_text(ZN[zone_of(WD.x)],640,112,22,0xffffff,0x1e1426,5,0);
+  {int hh=(int)(WD.clock/60)%24,mm=((int)WD.clock%60)/10*10;snprintf(b,sizeof b,"Dia %d · %02d:%02d",WD.day,hh,mm);
+   gx_rrect(24,80,190,38,12,0x1e1426,2,0x8fd3ff);gx_text(b,119,99,22,0xffffff,0,0,0);}
+  gx_text(ZN[zone_of(WD.x,WD.y)],640,48,24,0xffffff,0x1e1426,5,0);
+  if(WD.wm==WM_WALK)draw_minimap();
   if(WD.msgT>0){gx_alpha(c01(WD.msgT*2));gx_rrect(240,150,800,46,14,0x1e1426,2,0xffe45a);gx_text(WD.msg,640,173,24,0xffe9a8,0,0,0);gx_alpha(1);}
   if(WD.wm==WM_WALK){
     int t=near_target();
     if(t>=0){const char *tx=t==100?"X: entrar no escritório":WD.npc[t].merchant?"X: falar com o vendedor":WD.npc[t].state==1?"X: conversar":"X: falar / desafiar";
       float w=gx_text_w(tx,22)+40;gx_rrect(640-w/2,640,w,40,12,0x1e1426,2,0xffffff);gx_text(tx,640,660,22,0xffffff,0,0,0);}
-    else gx_text(music_on?"Direcional: andar · Triângulo: música (ligada) · Options: menu":"Direcional: andar · Triângulo: música (desligada) · Options: menu",640,700,20,0xffffff,0x1e1426,5,0);
+    else gx_text(music_on?"Direcional: andar · Triângulo: música (ligada) · Options: menu":"Direcional: andar · Triângulo: música (desligada) · Options: menu",500,700,20,0xffffff,0x1e1426,5,0);
   }
   /* dialog */
   if(WD.wm==WM_DIALOG){
@@ -1250,6 +1368,7 @@ void game_debug_cmd(int cmd,int a){
   switch(cmd){
     case 0:WD.coins+=a;break;
     case 1:WD.x=(float)a;break;
+    case 20:WD.y=(float)a;break;
     case 2:if(WD.nrost<MAXROST){WD.rost[WD.nrost].breed=a%NBREEDS;WD.rost[WD.nrost].lvl=3;WD.rost[WD.nrost].xp=0;WD.nrost++;}break;
     case 3:for(int i=0;i<a&&i<NRING;i++){WD.ring[i].built=1;if(i<WD.nrost)WD.ring[i].fighter=i;}break;
     case 5:for(int i=0;i<NPERKS;i++)WD.perks[i]=a<PERKS[i].max?a:PERKS[i].max;break;
@@ -1305,3 +1424,5 @@ void game_frame(const Input *in1,const Input *in2,float dt){
 float game_debug_x(int slot){return G.f[slot].x;}
 float game_debug_hp(int slot){return G.f[slot].hp/G.f[slot].maxhp;}
 int game_debug_st(int slot){return G.f[slot].st;}
+int game_debug_blocked(float x,float y){return blocked(x,y,14);}
+float game_debug_npc(int i,int c){return c==0?WD.npc[i].x:WD.npc[i].y;}
