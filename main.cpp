@@ -7,6 +7,9 @@
 #include <orbis/UserService.h>
 #include <orbis/AudioOut.h>
 
+/* links libSceAudioOut even if the Makefile on the repo is an older one without -lSceAudioOut */
+#pragma comment(lib,"SceAudioOut")
+
 extern "C" {
 #include "game.h"
 #include "music.h"
